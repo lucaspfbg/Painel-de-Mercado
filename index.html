@@ -1709,7 +1709,8 @@ function dadosCarregados(d, origem){
     if (telaLink && telaLink !== st.view) trocarTela(telaLink, true);
     if (loc.parameter && loc.parameter.apresentacao) entrarApresentacao();
     if (loc.parameter && loc.parameter.atualizar) buscarAtuais();
-    else avisarDadosAntigos();
+    // ao abrir: se a última busca tem mais de 5 min, busca de novo em segundo plano (o servidor também limita a 5 min)
+    else if (!d.ultimaBuscaMs || Date.now() - d.ultimaBuscaMs > INTERVALO_BUSCA_MS) buscarAtuais(true);
   });
 }
 // O arquivo de dados no repositório privado, pela API do GitHub (aceita chamadas de outros sites com a chave)
@@ -1741,13 +1742,38 @@ function avisarDadosAntigos(){
 }
 
 
-function buscarAtuais(){
+const INTERVALO_BUSCA_MS = 5 * 60 * 1000;
+let buscaEmCurso = false, releituras = [];
+/** "dd/MM/yyyy HH:mm" em milissegundos (para comparar qual versão dos dados é mais nova) */
+function msDoTexto(s){
+  const m = /^(\d\d)\/(\d\d)\/(\d{4}) (\d\d):(\d\d)/.exec(s || ''); if (!m) return 0;
+  return new Date(+m[3], m[2]-1, +m[1], +m[4], +m[5]).getTime();
+}
+function dadosMaisNovos(d, a){
+  a = a || st.dados || {};
+  return (d.ultimaBuscaMs || 0) > (a.ultimaBuscaMs || 0) || msDoTexto(d.geradoEm) > msDoTexto(a.geradoEm);
+}
+/**
+ * Depois de uma busca, o S&P 500, commodities, câmbio e cripto terminam em segundo plano (ou outra busca já em
+ * andamento termina): relê os dados algumas vezes nos minutos seguintes e mostra quando houver versão mais nova.
+ */
+function acompanharSegundoPlano(){
+  releituras.forEach(clearTimeout);
+  releituras = [45, 120, 200, 300].map(s => setTimeout(() => {
+    const aplicar = d => { if (d && dadosMaisNovos(d)) aplicarDados(d, 'Atualizado em'); };
+    if (temGitHub()) lerDoGitHub((sessaoAcesso() || {}).gh).then(aplicar).catch(() => {});
+    else google.script.run.withSuccessHandler(aplicar).withFailureHandler(() => {}).obterDadosDashboard(tokenAcesso());
+  }, s * 1000));
+}
+function buscarAtuais(auto){
+  auto = auto === true;   // o clique passa o evento
   if (window.DADOS_EMBUTIDOS){
     if (st.dados && st.dados.urlApp) window.open(st.dados.urlApp + '?atualizar=1', '_blank');
     else mensagem('Este arquivo é uma cópia estática. Para buscar dados atuais por aqui, implante o script como app da Web (acesso: somente eu); até lá, ele é refeito a cada hora.', true);
     return;
   }
-  
+  if (buscaEmCurso) return;
+  buscaEmCurso = true;
   const inicio = Date.now();
   btn().disabled = true; btn().classList.add('buscando');
   document.body.classList.add('atualizando');
@@ -1755,12 +1781,14 @@ function buscarAtuais(){
     btn().innerHTML = '<span class="gira" aria-hidden="true"></span> Buscando… '+sgs+' s'; };
   tique();
   const relogio = setInterval(tique, 1000);
-  mensagem('Buscando cotações de índices e ações do IBOV. Costuma levar de 1 a 2 minutos; você pode continuar navegando enquanto isso.');
-  const terminar = () => { clearInterval(relogio); btn().disabled = false; btn().classList.remove('buscando'); btn().textContent = 'Buscar dados atuais'; document.body.classList.remove('atualizando'); };
+  mensagem(auto ? 'Buscando as cotações mais recentes. Os dados abaixo são da última busca e mudam sozinhos quando terminar.'
+    : 'Buscando cotações de índices e ações do IBOV. Costuma levar de 1 a 2 minutos; você pode continuar navegando enquanto isso.');
+  const terminar = () => { buscaEmCurso = false; clearInterval(relogio); btn().disabled = false; btn().classList.remove('buscando'); btn().textContent = 'Buscar dados atuais'; document.body.classList.remove('atualizando'); };
   google.script.run
     .withSuccessHandler(r => {
       terminar();
-      aplicarDados(r.dados, 'Atualizado em');
+      if (!st.dados || !dadosMaisNovos(st.dados, r.dados)) aplicarDados(r.dados, 'Atualizado em');   // nunca volta para dados mais velhos
+      acompanharSegundoPlano();
       mensagem(r.mensagem+' (levou '+Math.round((Date.now() - inicio) / 1000)+' s)');
       const hora = document.getElementById('hdrHora');   
       hora.classList.remove('piscou'); void hora.offsetWidth; hora.classList.add('piscou');

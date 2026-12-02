@@ -1639,25 +1639,49 @@ function carregar(){
     }
     return;
   }
-  google.script.run
-    .withSuccessHandler(d => {
-      aplicarDados(d, 'Lido da planilha em');
-      
-      
-      google.script.url.getLocation(loc => {
-        const telaLink = telaDoEndereco(loc.hash);   // link com #juros, #ibov... abre direto na página
-        if (telaLink && telaLink !== st.view) trocarTela(telaLink, true);
-        if (loc.parameter && loc.parameter.apresentacao) entrarApresentacao();   
-        if (loc.parameter && loc.parameter.atualizar) buscarAtuais();
-        else avisarDadosAntigos();
+  // Com a chave de leitura (recebida no login), os dados vêm direto do GitHub, sem esperar o Apps Script;
+  // se o GitHub falhar, lê pelo Apps Script, como antes
+  const gh = (sessaoAcesso() || {}).gh;
+  if (gh && gh.chave){
+    lerDoGitHub(gh)
+      .then(d => { if (tokenAcesso()) dadosCarregados(d, 'Gerado em'); })
+      .catch(e => {
+        console.warn('Dados do GitHub indisponíveis; lendo pelo Apps Script.', e);
+        if (e.status === 401 || e.status === 403){
+          guardarSessao(Object.assign(sessaoAcesso() || {}, {gh:null}));
+          if ((sessaoAcesso() || {}).admin) mensagem('A chave de leitura do GitHub foi recusada ('+e.status+'). Confira GITHUB_LEITURA nas propriedades do script; por enquanto, os dados vêm do Apps Script.', true);
+        }
+        carregarPeloAppsScript();
       });
-    })
+    return;
+  }
+  carregarPeloAppsScript();
+}
+function carregarPeloAppsScript(){
+  google.script.run
+    .withSuccessHandler(d => dadosCarregados(d, 'Lido da planilha em'))
     .withFailureHandler(e => {
       document.getElementById('conteudo').innerHTML =
         '<div class="aviso">Não foi possível ler a planilha: '+esc(e && e.message || e)+
         '. Confira se a implantação executa como você e se as abas mantêm os nomes originais.</div>';
     })
     .obterDadosDashboard(tokenAcesso());
+}
+function dadosCarregados(d, origem){
+  aplicarDados(d, origem);
+  google.script.url.getLocation(loc => {
+    const telaLink = telaDoEndereco(loc.hash);   // link com #juros, #ibov... abre direto na página
+    if (telaLink && telaLink !== st.view) trocarTela(telaLink, true);
+    if (loc.parameter && loc.parameter.apresentacao) entrarApresentacao();
+    if (loc.parameter && loc.parameter.atualizar) buscarAtuais();
+    else avisarDadosAntigos();
+  });
+}
+// O arquivo de dados no repositório privado, pela API do GitHub (aceita chamadas de outros sites com a chave)
+function lerDoGitHub(gh){
+  const url = 'https://api.github.com/repos/'+gh.repo+'/contents/'+encodeURIComponent(gh.arquivo)+'?ref='+encodeURIComponent(gh.ramo);
+  return fetch(url, { cache: 'no-store', headers: { Authorization: 'Bearer '+gh.chave, Accept: 'application/vnd.github.raw+json' } })
+    .then(r => { if (!r.ok){ const e = new Error('o GitHub respondeu '+r.status); e.status = r.status; throw e; } return r.json(); });
 }
 
 
@@ -4792,13 +4816,18 @@ function iniciarComAcesso(){
   if (window.DADOS_EMBUTIDOS || !window.google || !google.script){ carregar(); return; }
   const t = tokenAcesso();
   if (!t){ mostrarEntrada(); return; }
+  // Com a chave do GitHub guardada, o painel abre na hora e o login é conferido em paralelo:
+  // se a sessão venceu ou o acesso foi removido, a página apaga a sessão e os dados e volta à entrada
+  const s0 = sessaoAcesso(), rapido = !!(s0 && s0.gh && s0.email);
+  if (rapido){ fecharEntrada(); montarBotoesAcesso(); carregar(); }
   google.script.run
     .withSuccessHandler(s=>{
-      if (!s){ apagarSessao(); mostrarEntrada('Sua sessão expirou ou o acesso foi removido. Entre de novo.'); return; }
-      guardarSessao(Object.assign(sessaoAcesso() || {}, {email:s.email, admin:s.admin, pendentes:s.pendentes || 0}));
+      if (!s){ apagarSessao(); st.dados = null; mostrarEntrada('Sua sessão expirou ou o acesso foi removido. Entre de novo.'); return; }
+      guardarSessao(Object.assign(sessaoAcesso() || {}, {email:s.email, admin:s.admin, pendentes:s.pendentes || 0, gh:s.gh || null}));
+      if (rapido){ montarBotoesAcesso(); return; }
       fecharEntrada(); montarBotoesAcesso(); carregar();
     })
-    .withFailureHandler(e=> mostrarEntrada('Não foi possível conferir o acesso: '+(e && e.message || e)))
+    .withFailureHandler(e=>{ if (!rapido) mostrarEntrada('Não foi possível conferir o acesso: '+(e && e.message || e)); })
     .validarSessao(t);
 }
 

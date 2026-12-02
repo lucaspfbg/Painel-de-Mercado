@@ -1610,18 +1610,53 @@ function aplicarCustom(){
     return;
   }
   st.customCarregando = true; render(); mensagem('Calculando o período personalizado…');
-  google.script.run
-    .withSuccessHandler(res=>{
-      st.customCarregando = false;
-      st.custom = {res};
-      anexarCustom();
-      st.periodo = 'custom';
-      mensagem('Período personalizado aplicado: '+descCustom()+'.'+
-        (res.histInicio ? ' Ativos sem histórico antes da data inicial ficam em branco.' : ''));
-      render();
-    })
-    .withFailureHandler(e=>{ st.customCarregando = false; render(); mensagem(e && e.message || String(e), true); })
-    .calcularPeriodoPersonalizado(ini, fim, tokenAcesso());
+  const pronto = res=>{
+    st.customCarregando = false;
+    st.custom = {res};
+    anexarCustom();
+    st.periodo = 'custom';
+    mensagem('Período personalizado aplicado: '+descCustom()+'.'+
+      (res.histInicio ? ' Ativos sem histórico antes da data inicial ficam em branco.' : ''));
+    render();
+  };
+  const erro = e=>{ st.customCarregando = false; render(); mensagem(e && e.message || String(e), true); };
+  const peloAppsScript = ()=> google.script.run.withSuccessHandler(pronto).withFailureHandler(erro).calcularPeriodoPersonalizado(ini, fim, tokenAcesso());
+  if (!temGitHub()){ peloAppsScript(); return; }
+  // com o histórico publicado no GitHub, o cálculo é feito aqui mesmo (o mesmo do servidor)
+  const grupos = ['indices'].concat(Object.keys(st.dados).map(k=>st.dados[k] && st.dados[k].grupo).filter(Boolean));
+  Promise.all(grupos.map(g=>lerArquivoGitHub('hist-'+g+'.json', true).then(h=>[g, h])))
+    .then(lista=>{ let res; try { res = periodoPersonalizadoLocal(lista, ini, fim); } catch(e){ erro(e); return; } pronto(res); })
+    .catch(e=>{ console.warn('Histórico do GitHub indisponível; calculando pelo Apps Script.', e); peloAppsScript(); });
+}
+// Mesmo cálculo do calcularPeriodoPersonalizado (Historico.gs): fechamento de referência (último antes do início),
+// fechamento final (último até o fim) e volume no intervalo, para cada ativo de cada grupo
+function periodoPersonalizadoLocal(lista, inicio, fim){
+  const res = { inicio: inicio, fim: fim || '', histInicio: '', grupos: {} };
+  const limite = fim || '9999-12-31';
+  let primeiroComum = '';
+  lista.forEach(([g, h])=>{
+    const out = {};
+    Object.keys((h && h.series) || {}).forEach(tk=>{
+      const sc = h.series[tk]; if (!sc || !sc.d || !sc.d.length) return;
+      const [a, m, d] = sc.b.split('-').map(Number), base = Date.UTC(a, m - 1, d);
+      let ref = null, dRef = '', fimV = null, dFim = '', vol = 0;
+      for (let i = 0; i < sc.d.length; i++){
+        const data = new Date(base + sc.d[i] * 86400000).toISOString().slice(0, 10);
+        if (data < inicio){ ref = sc.c[i]; dRef = data; }
+        if (data <= limite){ fimV = sc.c[i]; dFim = data; if (data >= inicio) vol += (sc.v && sc.v[i]) || 0; }
+      }
+      if (ref == null){ if (!primeiroComum || sc.b > primeiroComum) primeiroComum = sc.b; return; }
+      out[tk] = { ref: ref, dRef: dRef, fim: fimV, dFim: dFim, vol: vol || null };
+    });
+    res.grupos[g] = out;
+  });
+  res.histInicio = primeiroComum;
+  if (!Object.keys(res.grupos.indices || {}).length && !Object.keys(res.grupos.IBOV || {}).length){
+    const br = s => s.split('-').reverse().join('/');
+    throw new Error(primeiroComum ? 'Não há histórico antes de ' + br(primeiroComum) + '. Escolha uma data inicial posterior.'
+      : 'O histórico ainda não foi gerado. Aguarde a próxima atualização.');
+  }
+  return res;
 }
 function falha(e){
   btn().disabled = false; btn().textContent = 'Buscar dados atuais';
@@ -1678,11 +1713,20 @@ function dadosCarregados(d, origem){
   });
 }
 // O arquivo de dados no repositório privado, pela API do GitHub (aceita chamadas de outros sites com a chave)
-function lerDoGitHub(gh){
-  const url = 'https://api.github.com/repos/'+gh.repo+'/contents/'+encodeURIComponent(gh.arquivo)+'?ref='+encodeURIComponent(gh.ramo);
-  return fetch(url, { cache: 'no-store', headers: { Authorization: 'Bearer '+gh.chave, Accept: 'application/vnd.github.raw+json' } })
+function lerDoGitHub(gh){ return lerArquivoGitHub(gh.arquivo); }
+/**
+ * Qualquer arquivo do ramo de dados (painel.json, noticias.json, hist-*.json, mini-*.json, rrg-*.json).
+ * Os grandes (históricos) usam o cache do navegador conferido no GitHub: se não mudou, não baixa de novo.
+ * Sem a chave de leitura, falha na hora (quem chama lê pelo Apps Script).
+ */
+function lerArquivoGitHub(nome, grande){
+  const gh = (sessaoAcesso() || {}).gh;
+  if (!gh || !gh.chave) return Promise.reject(new Error('sem chave de leitura do GitHub'));
+  const url = 'https://api.github.com/repos/'+gh.repo+'/contents/'+encodeURIComponent(nome)+'?ref='+encodeURIComponent(gh.ramo);
+  return fetch(url, { cache: grande ? 'no-cache' : 'no-store', headers: { Authorization: 'Bearer '+gh.chave, Accept: 'application/vnd.github.raw+json' } })
     .then(r => { if (!r.ok){ const e = new Error('o GitHub respondeu '+r.status); e.status = r.status; throw e; } return r.json(); });
 }
+const temGitHub = () => !!((sessaoAcesso() || {}).gh || {}).chave;
 
 
 
@@ -2054,11 +2098,18 @@ function tvWidget(el, script, config, semTamanho, aoFalhar){
  * O mesmo widget nos dois temas, um sobre o outro: a troca de tema só mostra o outro, sem recarregar.
  * O escondido fica com visibility (não display:none), porque o TradingView mede a largura ao carregar.
  */
+// O do tema atual carrega já; o do outro tema, alguns segundos depois de a página ficar pronta (ou na hora, se o tema mudar antes),
+// para não disputar a rede com os dados na abertura
 function tvWidgetDoisTemas(el, script, config, semTamanho, aoFalhar){
   el.innerHTML = '<div class="tv-tema" data-tema="light"></div><div class="tv-tema" data-tema="dark"></div>';
-  el.querySelectorAll('.tv-tema').forEach(t =>
-    tvWidget(t, script, Object.assign({}, config, {colorTheme: t.dataset.tema}), semTamanho, aoFalhar ? () => aoFalhar(el) : null));
+  const montar = t => { if (t.dataset.montado || !t.isConnected) return; t.dataset.montado = '1';
+    tvWidget(t, script, Object.assign({}, config, {colorTheme: t.dataset.tema}), semTamanho, aoFalhar ? () => aoFalhar(el) : null); };
+  const atual = escuro() ? 'dark' : 'light';
+  el.querySelectorAll('.tv-tema').forEach(t => { if (t.dataset.tema === atual) montar(t); else t.__montar = () => montar(t); });
+  const depois = () => setTimeout(() => montarTemasPendentes(), 5000);
+  if (document.readyState === 'complete') depois(); else window.addEventListener('load', depois, { once: true });
 }
+function montarTemasPendentes(){ document.querySelectorAll('.tv-tema').forEach(t => { if (t.__montar){ const f = t.__montar; t.__montar = null; f(); } }); }
 const BLOCO_COR_TV = {dia:'change', semana:'Perf.W', mes:'Perf.1M', ano:'Perf.YTD'};
 
 
@@ -3640,10 +3691,19 @@ function carregarNoticias(el, silencioso){
   }
   if (!silencioso) el.innerHTML = '<div class="vazio">Buscando notícias…</div>';
   const termos = st.noticias.termos;
-  google.script.run
+  const peloAppsScript = (quieto)=> google.script.run
     .withSuccessHandler(r => { if (st.noticias.modo==='brasil' && st.noticias.termos===termos) desenharNoticias(el, r, termos); })
-    .withFailureHandler(e => { el.innerHTML = '<div class="vazio">Não foi possível buscar as notícias: '+esc(e && e.message || String(e))+'</div>'; })
+    .withFailureHandler(e => { if (!quieto) el.innerHTML = '<div class="vazio">Não foi possível buscar as notícias: '+esc(e && e.message || String(e))+'</div>'; })
     .noticiasBrasil(termos, tokenAcesso());
+  // termos padrão: as notícias gravadas no GitHub a cada atualização aparecem na hora;
+  // se tiverem mais de 20 min, o Apps Script busca as mais novas em seguida
+  if (String(termos || '').trim() || !temGitHub()){ peloAppsScript(false); return; }
+  lerArquivoGitHub('noticias.json')
+    .then(r => {
+      if (st.noticias.modo==='brasil' && st.noticias.termos===termos) desenharNoticias(el, r, termos);
+      if (!r.buscadoEm || Date.now() - r.buscadoEm > 20 * 60 * 1000) peloAppsScript(true);
+    })
+    .catch(() => peloAppsScript(false));
 }
 function desenharNoticias(el, r, termos){
   const palavras = String(termos||'').split(',').map(t=>t.trim()).filter(Boolean);
@@ -4445,6 +4505,7 @@ function aplicarPrefs(){
   
   
   // a faixa e a agenda já têm os dois temas carregados; só os outros quadros do TradingView são refeitos
+  if (modoAntes !== d.dataset.theme) montarTemasPendentes();   // o outro tema da faixa e da agenda, se ainda não tinha carregado
   if (modoAntes !== d.dataset.theme && st.dados){
     st.mapaKey = '';
     if (st.view !== 'geral') st.widgetsKey = '';
@@ -5653,10 +5714,13 @@ function carregarRRG(univ){
   if (st.rrgDados[univ] || st.rrgPedido[univ] || st.rrgErro[univ]) return;
   if (window.DADOS_EMBUTIDOS || !window.google || !google.script){ st.rrgErro[univ] = 'A rotação relativa só funciona no site publicado (ela busca o histórico das ações no servidor).'; return; }
   st.rrgPedido[univ] = true;
-  google.script.run
-    .withSuccessHandler(d => { delete st.rrgPedido[univ]; st.rrgDados[univ] = prepararRRG(d); if (st.view === 'ferramentas' && st.ferrModo === 'rrg' && !st.gerandoRel) render(); })
+  const ok = d => { delete st.rrgPedido[univ]; st.rrgDados[univ] = prepararRRG(d); if (st.view === 'ferramentas' && st.ferrModo === 'rrg' && !st.gerandoRel) render(); };
+  const peloAppsScript = () => google.script.run
+    .withSuccessHandler(ok)
     .withFailureHandler(e => { delete st.rrgPedido[univ]; st.rrgErro[univ] = String(e && e.message || e).replace(/^ACESSO:\s*/, ''); if (st.view === 'ferramentas' && st.ferrModo === 'rrg') desenharRRG(); })
     .historicoRRG(univ, tokenAcesso());
+  if (!temGitHub()){ peloAppsScript(); return; }
+  lerArquivoGitHub('rrg-'+univ+'.json', true).then(ok).catch(() => peloAppsScript());   // publicado no GitHub uma vez por dia
 }
 const rrgDescomp = sc => {   // { b, d, c } -> { datas: ['aaaa-mm-dd'], c: [fechamentos] }
   const [a, m, d] = sc.b.split('-').map(Number), base = Date.UTC(a, m - 1, d);
@@ -6211,7 +6275,9 @@ function grupoDoTicker(tk){
 function miniDoGrupo(grupo){
   if (window.DADOS_EMBUTIDOS || !window.google || !google.script) return Promise.resolve(null);   
   if (!miniCache[grupo]) miniCache[grupo] = new Promise((ok)=>{
-    google.script.run.withSuccessHandler(ok).withFailureHandler(()=>{ delete miniCache[grupo]; ok(null); }).miniHistoricos(grupo, tokenAcesso());
+    const peloAppsScript = ()=> google.script.run.withSuccessHandler(ok).withFailureHandler(()=>{ delete miniCache[grupo]; ok(null); }).miniHistoricos(grupo, tokenAcesso());
+    if (!temGitHub()){ peloAppsScript(); return; }
+    lerArquivoGitHub('mini-'+grupo+'.json', true).then(ok).catch(peloAppsScript);
   });
   return miniCache[grupo];
 }

@@ -2269,7 +2269,7 @@ function montarWidgets(){
     montarNoticias();
   } else if (st.view==='indices'){
     area.innerHTML = caixa('Gráfico dos principais índices', 'h-graf', 'wGraf');
-    tvWidget(document.getElementById('wGraf'), 'symbol-overview', {
+    tvWidgetDoisTemas(document.getElementById('wGraf'), 'symbol-overview', {
       symbols:[['Ibovespa','BMFBOVESPA:IBOV|12M'],['S&P 500','SP:SPX|12M'],['Nasdaq','NASDAQ:IXIC|12M'],
                ['DAX','XETR:DAX|12M'],['Nikkei 225','TVC:NI225|12M'],['Índice Dólar','TVC:DXY|12M']],
       chartOnly:false, autosize:true, showVolume:false, scalePosition:'right', scaleMode:'Normal',
@@ -4306,7 +4306,7 @@ function montarMapaSP500(aoFalhar){
   if (st.mapaKey === st.periodo && document.getElementById('wHeat')) return;
   st.mapaKey = st.periodo;
   document.getElementById('sMapa').innerHTML = '<div class="widget h-heat" id="wHeat"></div>';
-  tvWidget(document.getElementById('wHeat'), 'stock-heatmap', {
+  tvWidgetDoisTemas(document.getElementById('wHeat'), 'stock-heatmap', {   // os dois temas: trocar o tema não recarrega o mapa
     exchanges:[], dataSource:'SPX500', grouping:'sector', blockSize:'market_cap_basic', blockColor:BLOCO_COR_TV[st.periodo],
     symbolUrl:'', hasTopBar:false, isDataSetEnabled:false, isZoomEnabled:true, hasSymbolTooltip:true}, false, aoFalhar ? () => aoFalhar() : undefined);
 }
@@ -4593,11 +4593,10 @@ function aplicarPrefs(){
   }
   
   
-  // a faixa e a agenda já têm os dois temas carregados; só os outros quadros do TradingView são refeitos
+  // os quadros do TradingView (faixa, agenda, mapa de calor, gráfico dos índices) já têm os dois temas; nenhum é refeito
   if (modoAntes !== d.dataset.theme) montarTemasPendentes();   // o outro tema da faixa e da agenda, se ainda não tinha carregado
   if (modoAntes !== d.dataset.theme && st.dados){
-    st.mapaKey = '';
-    if (st.view !== 'geral') st.widgetsKey = '';
+    // o mapa de calor e o gráfico dos índices também têm os dois temas: só os gráficos próprios são redesenhados
     render();
     if (st.view === 'geral' && st.noticias.modo !== 'brasil') montarNoticias();
   }

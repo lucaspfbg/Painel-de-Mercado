@@ -239,6 +239,13 @@ h1, h2, h3 { font-family: var(--font-display); font-weight: var(--display-weight
 .hdr-hora .rel, .hdr-hora .atraso { color: var(--color-muted); font-size: var(--text-xs); }
 .hdr-hora.piscou .quando { animation: piscouHora var(--dur-short) var(--ease-out) 3; }
 @keyframes piscouHora { 50% { opacity: 0.35; } }
+/* busca em andamento: ícone girando e barra com quanto falta (estimado pela duração das buscas anteriores) */
+.hdr-hora .busca { display: inline-flex; align-items: center; gap: var(--space-2xs); align-self: center; }
+.hdr-hora .busca .gira { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--color-accent); border-right-color: transparent; animation: girar 0.8s linear infinite; }
+.hdr-hora .busca .barra { width: 64px; height: 4px; border-radius: 2px; background: var(--color-rule); overflow: hidden; }
+.hdr-hora .busca .barra i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--color-accent); transition: width 0.5s linear; }
+.hdr-hora .busca.fim .barra i { transition-duration: 0.25s; }
+@media (prefers-reduced-motion: reduce) { .hdr-hora .busca .gira { animation: none; border-right-color: var(--color-accent); } }
 
 /* ===================== controles ===================== */
 .seg { display: inline-flex; padding: var(--space-3xs); gap: var(--space-3xs); background: var(--color-paper-3); border: 1px solid var(--color-rule); border-radius: var(--radius-pill); }
@@ -1540,10 +1547,59 @@ function desenharHora(){
   }
   el.innerHTML = '<span class="rot">'+esc(h.rotulo)+'</span>'+
     '<span class="quando"><span class="dt">'+esc(data||'')+'</span><span class="hr">'+esc(hora||'')+'</span></span>'+
+    htmlBusca()+
     (rel ? '<span class="rel">'+rel+'</span>' : '')+
     '<span class="atraso" title="Yahoo Finance e B3: cerca de 15 min conforme a bolsa; fechamento oficial após o pregão">cotações com atraso de ~15 min</span>';
 }
 setInterval(()=>{ if (st.horaRef) desenharHora(); }, 60000);
+// ----- Progresso da busca: a previsão vem da duração das últimas buscas deste navegador (por tipo de tela) -----
+const DURACAO_PADRAO = { normal: 75, sp500: 160, extra: 100 };
+function tipoBusca(view){ return view === 'sp500' ? 'sp500' : ['commodities','cambio','cripto'].includes(view) ? 'extra' : 'normal'; }
+function duracaoPrevista(tipo){
+  try { const v = Number(localStorage.getItem('painel.duracaoBusca.'+tipo)); if (v > 10) return v; } catch(e) {}
+  return DURACAO_PADRAO[tipo];
+}
+function guardarDuracao(tipo, s){
+  if (s < 15) return;   // não buscou de fato (busca recente ou outra em andamento)
+  try { localStorage.setItem('painel.duracaoBusca.'+tipo, String(Math.round(duracaoPrevista(tipo) * 0.5 + s * 0.5))); } catch(e) {}
+}
+/** 0 a 1: avança no ritmo previsto até 95% e, se passar do previsto, vai chegando devagar a 99% */
+function fracaoBusca(){
+  const b = st.buscaProg; if (!b) return 0;
+  if (b.fim) return 1;
+  const t = (Date.now() - b.inicio) / 1000;
+  return t <= b.previsto ? 0.95 * t / b.previsto : 0.95 + 0.04 * (1 - Math.exp(-(t - b.previsto) / 40));
+}
+function htmlBusca(){
+  if (!st.buscaProg) return '';
+  const pct = Math.round(fracaoBusca() * 100);
+  return '<span class="busca'+(st.buscaProg.fim ? ' fim' : '')+'" role="progressbar" aria-label="Buscando cotações" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+pct+'">'+
+    '<span class="gira" aria-hidden="true"></span><span class="barra"><i style="width:'+pct+'%"></i></span></span>';
+}
+function atualizarBarraBusca(){
+  const el = document.querySelector('#hdrHora .busca'); if (!el){ if (st.horaRef) desenharHora(); return; }
+  const pct = Math.round(fracaoBusca() * 100);
+  el.querySelector('.barra i').style.width = pct + '%';
+  el.setAttribute('aria-valuenow', pct);
+}
+let relogioBarra = null;
+function iniciarBarraBusca(view){
+  const tipo = tipoBusca(view);
+  st.buscaProg = { inicio: Date.now(), tipo: tipo, previsto: duracaoPrevista(tipo) };
+  clearInterval(relogioBarra);
+  if (st.horaRef) desenharHora();
+  requestAnimationFrame(atualizarBarraBusca);
+  relogioBarra = setInterval(atualizarBarraBusca, 500);
+}
+function terminarBarraBusca(sucesso){
+  const b = st.buscaProg; if (!b) return;
+  clearInterval(relogioBarra);
+  if (sucesso) guardarDuracao(b.tipo, (Date.now() - b.inicio) / 1000);
+  b.fim = true;
+  const el = document.querySelector('#hdrHora .busca');
+  if (el){ el.classList.add('fim'); atualizarBarraBusca(); }
+  setTimeout(() => { if (st.buscaProg === b){ st.buscaProg = null; if (st.horaRef) desenharHora(); } }, 600);
+}
 // A B3 publica nomes abreviados e em maiúsculas ("MAGAZ LUIZA", "BTGP BANCO"); aqui viram o nome usual da empresa.
 // Os que não estão na lista perdem o "S/A", "ON"… e ficam só com a inicial maiúscula (siglas de até 3 letras continuam: MRV, WEG).
 const NOMES_B3 = {
@@ -1787,17 +1843,18 @@ function buscarAtuais(auto){
   const aoVivo = temGitHub() ? setInterval(() => {
     lerDoGitHub((sessaoAcesso() || {}).gh).then(d => { if (buscaEmCurso && dadosMaisNovos(d)) aplicarDados(d, 'Atualizado em'); }).catch(() => {});
   }, 10000) : null;
+  iniciarBarraBusca(st.view);
   const terminar = () => { buscaEmCurso = false; clearInterval(relogio); clearInterval(aoVivo); btn().disabled = false; btn().classList.remove('buscando'); btn().textContent = 'Buscar dados atuais'; document.body.classList.remove('atualizando'); };
   google.script.run
     .withSuccessHandler(r => {
-      terminar();
+      terminar(); terminarBarraBusca(true);
       if (!st.dados || !dadosMaisNovos(st.dados, r.dados)) aplicarDados(r.dados, 'Atualizado em');   // nunca volta para dados mais velhos
       acompanharSegundoPlano();
       mensagem(r.mensagem+' (levou '+Math.round((Date.now() - inicio) / 1000)+' s)');
       const hora = document.getElementById('hdrHora');   
       hora.classList.remove('piscou'); void hora.offsetWidth; hora.classList.add('piscou');
     })
-    .withFailureHandler(e => { terminar(); falha(e); })
+    .withFailureHandler(e => { terminar(); terminarBarraBusca(false); falha(e); })
     .atualizarAgora(tokenAcesso(), st.view);   // a tela atual é buscada primeiro
 }
 

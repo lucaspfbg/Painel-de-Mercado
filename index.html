@@ -1781,9 +1781,13 @@ function buscarAtuais(auto){
     btn().innerHTML = '<span class="gira" aria-hidden="true"></span> Buscando… '+sgs+' s'; };
   tique();
   const relogio = setInterval(tique, 1000);
-  mensagem(auto ? 'Buscando as cotações mais recentes. Os dados abaixo são da última busca e mudam sozinhos quando terminar.'
-    : 'Buscando cotações de índices e ações do IBOV. Costuma levar de 1 a 2 minutos; você pode continuar navegando enquanto isso.');
-  const terminar = () => { buscaEmCurso = false; clearInterval(relogio); btn().disabled = false; btn().classList.remove('buscando'); btn().textContent = 'Buscar dados atuais'; document.body.classList.remove('atualizando'); };
+  mensagem(auto ? 'Buscando as cotações mais recentes, começando por esta tela. Os números mudam sozinhos assim que chegarem.'
+    : 'Buscando as cotações, começando por esta tela. Ela atualiza assim que os dados dela chegarem; o resto vem nos minutos seguintes.');
+  // durante a busca, a tela que a pessoa está vendo é publicada primeiro: relê o GitHub a cada 10 s para mostrar logo
+  const aoVivo = temGitHub() ? setInterval(() => {
+    lerDoGitHub((sessaoAcesso() || {}).gh).then(d => { if (buscaEmCurso && dadosMaisNovos(d)) aplicarDados(d, 'Atualizado em'); }).catch(() => {});
+  }, 10000) : null;
+  const terminar = () => { buscaEmCurso = false; clearInterval(relogio); clearInterval(aoVivo); btn().disabled = false; btn().classList.remove('buscando'); btn().textContent = 'Buscar dados atuais'; document.body.classList.remove('atualizando'); };
   google.script.run
     .withSuccessHandler(r => {
       terminar();
@@ -1794,7 +1798,7 @@ function buscarAtuais(auto){
       hora.classList.remove('piscou'); void hora.offsetWidth; hora.classList.add('piscou');
     })
     .withFailureHandler(e => { terminar(); falha(e); })
-    .atualizarAgora(tokenAcesso());
+    .atualizarAgora(tokenAcesso(), st.view);   // a tela atual é buscada primeiro
 }
 
 function indicePorNome(regex){

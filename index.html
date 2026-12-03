@@ -3769,7 +3769,7 @@ function controlesNoticias(){
 function montarNoticias(){
   const el = document.getElementById('wNews'); if (!el) return;
   clearInterval(noticiasTimer);
-  if (st.noticias.modo !== 'brasil'){ el.classList.remove('news-br'); tvWidget(el, 'timeline', {feedMode:'all_symbols', displayMode:'regular'}); return; }
+  if (st.noticias.modo !== 'brasil'){ el.classList.remove('news-br'); tvWidgetDoisTemas(el, 'timeline', {feedMode:'all_symbols', displayMode:'regular'}); return; }   // os dois temas: trocar o tema não recarrega
   el.classList.add('news-br');
   carregarNoticias(el);
   noticiasTimer = setInterval(()=>{ const e = document.getElementById('wNews'); if (e && st.view==='geral' && st.noticias.modo==='brasil') carregarNoticias(e, true); else clearInterval(noticiasTimer); }, 15 * 60 * 1000);
@@ -4593,12 +4593,11 @@ function aplicarPrefs(){
   }
   
   
-  // os quadros do TradingView (faixa, agenda, mapa de calor, gráfico dos índices) já têm os dois temas; nenhum é refeito
+  // os quadros do TradingView (faixa, agenda, notícias, mapa de calor, gráfico dos índices) já têm os dois temas; nenhum é refeito
   if (modoAntes !== d.dataset.theme) montarTemasPendentes();   // o outro tema da faixa e da agenda, se ainda não tinha carregado
   if (modoAntes !== d.dataset.theme && st.dados){
     // o mapa de calor e o gráfico dos índices também têm os dois temas: só os gráficos próprios são redesenhados
     render();
-    if (st.view === 'geral' && st.noticias.modo !== 'brasil') montarNoticias();
   }
   window.aplicarFonteLeitura(prefs.fonte);
   selFonte.value = prefs.fonte;
